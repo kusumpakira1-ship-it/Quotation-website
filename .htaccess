@@ -1,0 +1,9 @@
+<IfModule mod_headers.c>
+    Header set Cache-Control "private, no-cache, no-store, must-revalidate, max-age=0, s-maxage=0, post-check=0, pre-check=0"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+    Header set X-Hostinger-CDN-Cache "bypass"
+    Header set CDN-Cache-Control "no-store"
+    Header set X-LiteSpeed-Cache-Control "no-cache"
+    Header set X-LiteSpeed-Purge "*"
+</IfModule>
