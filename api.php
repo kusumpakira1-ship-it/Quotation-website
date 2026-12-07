@@ -28,18 +28,27 @@ try {
 
         case 'get_data':
             $batchParam = $_GET['batch_id'] ?? $data['batch_id'] ?? null;
+            $batch = false;
 
-            if ($batchParam) {
-                $stmt = $db->prepare("SELECT * FROM batches WHERE id = :id OR batch_id = :batch_id LIMIT 1");
-                $stmt->execute([':id' => (int)$batchParam, ':batch_id' => $batchParam]);
+            if ($batchParam !== null && $batchParam !== '') {
+                $batchParamStr = (string)$batchParam;
+                if (ctype_digit($batchParamStr)) {
+                    $stmt = $db->prepare("SELECT * FROM batches WHERE id = :id OR batch_id = :batch_id LIMIT 1");
+                    $stmt->execute([':id' => (int)$batchParamStr, ':batch_id' => $batchParamStr]);
+                } else {
+                    $stmt = $db->prepare("SELECT * FROM batches WHERE batch_id = :batch_id LIMIT 1");
+                    $stmt->execute([':batch_id' => $batchParamStr]);
+                }
                 $batch = $stmt->fetch();
-            } else {
+            }
+
+            if (!$batch) {
                 $stmt = $db->query("SELECT * FROM batches ORDER BY id ASC LIMIT 1");
                 $batch = $stmt->fetch();
             }
 
             if (!$batch) {
-                // If no batch exists, create default Flock #1
+                // If no batch exists at all, create default Flock #1
                 $batchId = Database::createBatch('Flock #1', date('Y-m-d'));
                 $stmt = $db->prepare("SELECT * FROM batches WHERE id = :id");
                 $stmt->execute([':id' => $batchId]);
@@ -168,12 +177,18 @@ try {
                 exit;
             }
 
+            $dayOffset = (int)$data['day_offset'];
+            $ageLabel = trim($data['age_label'] ?? '');
+            if ($ageLabel === '') {
+                $ageLabel = ($dayOffset + 1) . 'th day';
+            }
+
             $stmt = $db->prepare("INSERT INTO schedule_items (batch_fk_id, day_offset, age_label, vaccine_name, route, dose, company_batch, notes, status) 
                                   VALUES (:batch_fk_id, :day_offset, :age_label, :vaccine_name, :route, :dose, :company_batch, :notes, 'Pending')");
             $stmt->execute([
                 ':batch_fk_id'   => (int)$data['batch_fk_id'],
-                ':day_offset'    => (int)$data['day_offset'],
-                ':age_label'     => trim($data['age_label'] ?? (($data['day_offset'] + 1) . 'th day')),
+                ':day_offset'    => $dayOffset,
+                ':age_label'     => $ageLabel,
                 ':vaccine_name'  => trim($data['vaccine_name']),
                 ':route'         => trim($data['route'] ?? '-'),
                 ':dose'          => trim($data['dose'] ?? '-'),
@@ -190,29 +205,38 @@ try {
                 exit;
             }
 
-            $stmt = $db->prepare("UPDATE schedule_items SET 
-                                  day_offset = :day_offset,
-                                  age_label = :age_label,
-                                  vaccine_name = :vaccine_name,
-                                  route = :route,
-                                  dose = :dose,
-                                  company_batch = :company_batch,
-                                  notes = :notes,
-                                  status = :status,
-                                  executed_date = :executed_date
-                                  WHERE id = :id");
-            $stmt->execute([
+            $fields = [
+                'day_offset = :day_offset',
+                'age_label = :age_label',
+                'vaccine_name = :vaccine_name',
+                'route = :route',
+                'dose = :dose',
+                'company_batch = :company_batch',
+                'notes = :notes'
+            ];
+            $params = [
                 ':id'            => (int)$data['id'],
                 ':day_offset'    => (int)$data['day_offset'],
-                ':age_label'     => trim($data['age_label']),
-                ':vaccine_name'  => trim($data['vaccine_name']),
-                ':route'         => trim($data['route']),
-                ':dose'          => trim($data['dose']),
+                ':age_label'     => trim($data['age_label'] ?? ''),
+                ':vaccine_name'  => trim($data['vaccine_name'] ?? ''),
+                ':route'         => trim($data['route'] ?? ''),
+                ':dose'          => trim($data['dose'] ?? ''),
                 ':company_batch' => trim($data['company_batch'] ?? ''),
-                ':notes'         => trim($data['notes'] ?? ''),
-                ':status'        => trim($data['status'] ?? 'Pending'),
-                ':executed_date' => !empty($data['executed_date']) ? trim($data['executed_date']) : null
-            ]);
+                ':notes'         => trim($data['notes'] ?? '')
+            ];
+
+            // Preserve existing status and executed_date unless explicitly sent
+            if (array_key_exists('status', $data)) {
+                $fields[] = 'status = :status';
+                $params[':status'] = trim($data['status'] ?? 'Pending');
+            }
+            if (array_key_exists('executed_date', $data)) {
+                $fields[] = 'executed_date = :executed_date';
+                $params[':executed_date'] = !empty($data['executed_date']) ? trim($data['executed_date']) : null;
+            }
+
+            $stmt = $db->prepare('UPDATE schedule_items SET ' . implode(', ', $fields) . ' WHERE id = :id');
+            $stmt->execute($params);
 
             echo json_encode(['success' => true, 'message' => 'Item updated successfully']);
             break;
@@ -223,21 +247,29 @@ try {
                 exit;
             }
 
-            $executedDate = ($data['status'] === 'Done') ? ($data['executed_date'] ?? date('Y-m-d')) : null;
+            $status = trim($data['status']);
+            $executedDate = ($status === 'Done')
+                ? (!empty($data['executed_date']) ? trim($data['executed_date']) : date('Y-m-d'))
+                : null;
 
-            $stmt = $db->prepare("UPDATE schedule_items SET 
-                                  status = :status, 
-                                  executed_date = :executed_date, 
-                                  company_batch = COALESCE(NULLIF(:company_batch, ''), company_batch),
-                                  notes = COALESCE(NULLIF(:notes, ''), notes)
-                                  WHERE id = :id");
-            $stmt->execute([
+            $fields = ['status = :status', 'executed_date = :executed_date'];
+            $params = [
                 ':id'            => (int)$data['id'],
-                ':status'        => trim($data['status']),
-                ':executed_date' => $executedDate,
-                ':company_batch' => trim($data['company_batch'] ?? ''),
-                ':notes'         => trim($data['notes'] ?? '')
-            ]);
+                ':status'        => $status,
+                ':executed_date' => $executedDate
+            ];
+
+            if (array_key_exists('company_batch', $data)) {
+                $fields[] = 'company_batch = :company_batch';
+                $params[':company_batch'] = trim($data['company_batch'] ?? '');
+            }
+            if (array_key_exists('notes', $data)) {
+                $fields[] = 'notes = :notes';
+                $params[':notes'] = trim($data['notes'] ?? '');
+            }
+
+            $stmt = $db->prepare('UPDATE schedule_items SET ' . implode(', ', $fields) . ' WHERE id = :id');
+            $stmt->execute($params);
 
             echo json_encode(['success' => true, 'message' => 'Status updated']);
             break;

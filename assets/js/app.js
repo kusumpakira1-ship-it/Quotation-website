@@ -44,6 +44,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const newBatchModal = document.getElementById('newBatchModal');
     const newBatchForm = document.getElementById('newBatchForm');
 
+    // Initialize saved theme (defaults to light)
+    const savedTheme = localStorage.getItem('vaccine_theme') || 'light';
+    document.documentElement.setAttribute('data-theme', savedTheme);
+
     // Initial Load
     fetchScheduleData();
 
@@ -136,10 +140,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (farmNameInput) farmNameInput.value = state.activeBatch.farm_name || '';
 
                 // Update Print Headers
-                const formattedArrival = state.activeBatch.formatted_arrival_date || formatDate(state.activeBatch.arrival_date);
-                document.getElementById('printFlockName').textContent = state.activeBatch.batch_id || '';
-                document.getElementById('printBirdsCount').textContent = state.activeBatch.birds_count || '';
-                document.getElementById('printArrivalDate').textContent = formattedArrival;
+                updatePrintHeaders(state.activeBatch);
 
                 renderStats();
                 renderTable();
@@ -147,6 +148,20 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (err) {
             console.error('Failed to load schedule data:', err);
         }
+    }
+
+    function updatePrintHeaders(batch) {
+        if (!batch) return;
+        const formattedArrival = batch.formatted_arrival_date || formatDate(batch.arrival_date);
+        const printFarmEl = document.getElementById('printFarmName');
+        const printFlockEl = document.getElementById('printFlockName');
+        const printBirdsEl = document.getElementById('printBirdsCount');
+        const printArrivalEl = document.getElementById('printArrivalDate');
+
+        if (printFarmEl) printFarmEl.textContent = batch.farm_name || '';
+        if (printFlockEl) printFlockEl.textContent = batch.batch_id || '';
+        if (printBirdsEl) printBirdsEl.textContent = batch.birds_count || '';
+        if (printArrivalEl) printArrivalEl.textContent = formattedArrival;
     }
 
     function populateBatchCustomDropdown() {
@@ -158,14 +173,15 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         let html = state.batchesList.map(b => {
-            const isActive = state.activeBatch && b.id == state.activeBatch.id;
+            const batchNumId = Number(b.id);
+            const isActive = state.activeBatch && batchNumId === Number(state.activeBatch.id);
             const formattedDate = b.formatted_arrival_date || formatDate(b.arrival_date);
             return `
                 <div class="dropdown-item-row ${isActive ? 'active-item' : ''}">
-                    <div class="dropdown-item-info" onclick="window.selectBatch(${b.id})">
+                    <div class="dropdown-item-info" onclick="window.selectBatch(${batchNumId})">
                         ${escapeHtml(b.batch_id)} (${formattedDate})
                     </div>
-                    <button type="button" class="btn-delete-batch-red" title="Delete batch '${escapeHtml(b.batch_id)}'" onclick="window.deleteSpecificBatch(${b.id}, '${escapeHtml(b.batch_id)}', event)">
+                    <button type="button" class="btn-delete-batch-red" title="Delete batch '${escapeHtml(b.batch_id)}'" onclick="window.deleteSpecificBatch(${batchNumId}, event)">
                         🗑️
                     </button>
                 </div>
@@ -191,9 +207,11 @@ document.addEventListener('DOMContentLoaded', () => {
         openModal(newBatchModal);
     };
 
-    window.deleteSpecificBatch = async function(batchId, batchName, event) {
+    window.deleteSpecificBatch = async function(batchId, event) {
         if (event) event.stopPropagation();
 
+        const targetBatch = state.batchesList.find(b => Number(b.id) === Number(batchId));
+        const batchName = targetBatch ? targetBatch.batch_id : `#${batchId}`;
         const confirmMsg = `Are you sure you want to delete batch '${batchName}' and all its vaccination records? This action cannot be undone.`;
         if (!confirm(confirmMsg)) return;
 
@@ -227,15 +245,24 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         try {
-            await fetch('api.php?action=update_batch', {
+            const res = await fetch('api.php?action=update_batch', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
+            const data = await res.json();
+            if (!data.success) {
+                alert(data.message || data.error || 'Failed to update batch settings');
+                return;
+            }
 
-            // Update Print Elements
-            document.getElementById('printBirdsCount').textContent = payload.birds_count;
-            document.getElementById('printArrivalDate').textContent = formatDate(payload.arrival_date);
+            updatePrintHeaders({
+                ...state.activeBatch,
+                arrival_date: payload.arrival_date,
+                birds_count: payload.birds_count,
+                farm_name: payload.farm_name,
+                formatted_arrival_date: formatDate(payload.arrival_date)
+            });
 
             // Refresh schedule dates for active batch
             fetchScheduleData(state.activeBatch.id);
@@ -317,20 +344,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (scheduleTableBody) {
             scheduleTableBody.innerHTML = filtered.map(item => {
                 const isDone = item.status === 'Done';
-                let badgeClass = 'badge-pending';
-                let badgeLabel = item.status;
-
-                if (isDone) {
-                    badgeClass = 'badge-done';
-                    badgeLabel = 'Completed';
-                } else if (item.timeline_tag === 'Overdue') {
-                    badgeClass = 'badge-overdue';
-                    badgeLabel = 'Overdue';
-                } else if (item.timeline_tag === 'Today') {
-                    badgeClass = 'badge-today';
-                    badgeLabel = 'Due Today';
-                }
-
+                const { badgeClass, badgeLabel } = getStatusBadge(item);
                 const displayExecutedDate = item.formatted_executed_date || (item.executed_date ? formatDate(item.executed_date) : null);
 
                 return `
@@ -371,20 +385,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (mobileCardsView) {
             mobileCardsView.innerHTML = filtered.map(item => {
                 const isDone = item.status === 'Done';
-                let badgeClass = 'badge-pending';
-                let badgeLabel = item.status;
-
-                if (isDone) {
-                    badgeClass = 'badge-done';
-                    badgeLabel = 'Completed';
-                } else if (item.timeline_tag === 'Overdue') {
-                    badgeClass = 'badge-overdue';
-                    badgeLabel = 'Overdue';
-                } else if (item.timeline_tag === 'Today') {
-                    badgeClass = 'badge-today';
-                    badgeLabel = 'Due Today';
-                }
-
+                const { badgeClass, badgeLabel } = getStatusBadge(item);
                 const displayExecutedDate = item.formatted_executed_date || (item.executed_date ? formatDate(item.executed_date) : null);
 
                 return `
@@ -425,6 +426,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function getStatusBadge(item) {
+        if (item.status === 'Done') {
+            return { badgeClass: 'badge-done', badgeLabel: 'Completed' };
+        }
+        if (item.status === 'Skipped') {
+            return { badgeClass: 'badge-skipped', badgeLabel: 'Skipped' };
+        }
+        if (item.timeline_tag === 'Overdue') {
+            return { badgeClass: 'badge-overdue', badgeLabel: 'Overdue' };
+        }
+        if (item.timeline_tag === 'Today') {
+            return { badgeClass: 'badge-today', badgeLabel: 'Due Today' };
+        }
+        return { badgeClass: 'badge-pending', badgeLabel: escapeHtml(item.status || 'Pending') };
+    }
+
     // Modal Controllers
     function openVaccineModal(item = null) {
         state.activeEditId = item ? item.id : null;
@@ -454,7 +471,7 @@ document.addEventListener('DOMContentLoaded', () => {
         state.activeEditId = id;
         document.getElementById('statusFieldId').value = id;
         document.getElementById('statusSelect').value = item.status || 'Pending';
-        document.getElementById('statusExecutedDate').value = item.executed_date || new Date().toISOString().split('T')[0];
+        document.getElementById('statusExecutedDate').value = item.executed_date || getTodayLocalDate();
         document.getElementById('statusBatch').value = item.company_batch || (state.activeBatch ? state.activeBatch.batch_id : '');
         document.getElementById('statusNotes').value = item.notes || '';
 
@@ -517,6 +534,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (data.success) {
                 closeModal(statusModal);
                 fetchScheduleData(state.activeBatch.id);
+            } else {
+                alert(data.message || data.error || 'Failed to update status');
             }
         } catch (err) {
             console.error('Status update error:', err);
@@ -535,6 +554,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await res.json();
             if (data.success) {
                 fetchScheduleData(state.activeBatch.id);
+            } else {
+                alert(data.message || data.error || 'Failed to delete item');
             }
         } catch (err) {
             console.error('Delete failed:', err);
@@ -554,10 +575,17 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await res.json();
             if (data.success) {
                 fetchScheduleData(state.activeBatch.id);
+            } else {
+                alert(data.message || data.error || 'Failed to reset schedule');
             }
         } catch (err) {
             console.error('Reset failed:', err);
         }
+    }
+
+    function csvEscape(val) {
+        const str = val == null ? '' : String(val);
+        return `"${str.replace(/"/g, '""')}"`;
     }
 
     function exportToCsv() {
@@ -565,25 +593,37 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const headers = ["Age", "Scheduled Date", "Vaccine Name", "Route", "Dose / Bird", "Batch ID", "Status", "Executed Date", "Notes"];
         const rows = state.items.map(i => [
-            `"${i.age_label}"`,
-            `"${i.formatted_date || i.scheduled_date}"`,
-            `"${i.vaccine_name}"`,
-            `"${i.route}"`,
-            `"${i.dose}"`,
-            `"${i.company_batch || state.activeBatch.batch_id}"`,
-            `"${i.status}"`,
-            `"${i.formatted_executed_date || i.executed_date || ''}"`,
-            `"${i.notes || ''}"`
+            csvEscape(i.age_label),
+            csvEscape(i.formatted_date || i.scheduled_date),
+            csvEscape(i.vaccine_name),
+            csvEscape(i.route),
+            csvEscape(i.dose),
+            csvEscape(i.company_batch || state.activeBatch.batch_id),
+            csvEscape(i.status),
+            csvEscape(i.formatted_executed_date || i.executed_date || ''),
+            csvEscape(i.notes || '')
         ]);
 
-        const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(e => e.join(","))].join("\n");
-        const encodedUri = encodeURI(csvContent);
+        const csvString = "\uFEFF" + [headers.map(csvEscape).join(","), ...rows.map(r => r.join(","))].join("\r\n");
+        const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const safeBatchName = (state.activeBatch.batch_id || 'batch').replace(/[\\/:*?"<>|]+/g, '_');
+
         const link = document.createElement("a");
-        link.setAttribute("href", encodedUri);
-        link.setAttribute("download", `Vaccination_Schedule_${state.activeBatch.batch_id}.csv`);
+        link.setAttribute("href", url);
+        link.setAttribute("download", `Vaccination_Schedule_${safeBatchName}.csv`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+    }
+
+    function getTodayLocalDate() {
+        const now = new Date();
+        const y = now.getFullYear();
+        const m = String(now.getMonth() + 1).padStart(2, '0');
+        const d = String(now.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
     }
 
     function formatDate(dateStr) {
@@ -603,8 +643,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function toggleTheme() {
         const currentTheme = document.documentElement.getAttribute('data-theme');
-        const newTheme = currentTheme === 'light' ? 'dark' : 'light';
+        const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', newTheme);
+        localStorage.setItem('vaccine_theme', newTheme);
     }
 
     function openModal(modal) {
